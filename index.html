@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f6f7">
+<link rel="manifest" href="manifest.json">
+<title>MatSkannaren</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;background:#f5f6f7;color:#17202a}
+.wrap{max-width:720px;margin:auto;padding:20px}
+.card{background:white;border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 2px 10px #00000012}
+h1{margin:0 0 6px}.muted{color:#667085}
+button,input,select{font:inherit;padding:12px;border-radius:12px;border:1px solid #ccd1d6}
+button{background:#17202a;color:white;border:0;cursor:pointer}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1;min-width:140px}
+.score{font-size:42px;font-weight:800}.good{color:#16803c}.mid{color:#a15c00}.bad{color:#b42318}
+.metric{display:flex;justify-content:space-between;border-bottom:1px solid #eee;padding:9px 0}
+.tag{display:inline-block;padding:6px 9px;border-radius:999px;background:#eef2f4;margin:3px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>🥦 MatSkannaren</h1>
+    <div class="muted">Skanna eller skriv in en streckkod. Verktyget bedömer produkten efter dina valda mål.</div>
+  </div>
+  <div class="card">
+    <h2>👤 Min profil</h2>
+    <div class="muted">Välj vad som ska påverka produktens personliga poäng.</div>
+    <div id="profileChecks" style="margin-top:10px">
+      <label><input type="checkbox" value="cholesterol" checked> ❤️ Högt kolesterol</label><br>
+      <label><input type="checkbox" value="weight" checked> ⚖️ Viktminskning</label><br>
+      <label><input type="checkbox" value="sugar"> 🍬 Mindre socker</label><br>
+      <label><input type="checkbox" value="salt"> 🧂 Mindre salt</label><br>
+      <label><input type="checkbox" value="fiber"> 🌾 Mer fiber</label><br>
+      <label><input type="checkbox" value="protein"> 💪 Tillräckligt protein</label><br>
+      <label><input type="checkbox" value="general"> 🥗 Allmän hälsa</label>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <select id="strict"><option value="normal">Normal bedömning</option><option value="strict">Strikt bedömning</option></select>
+    </div>
+  </div>
+  <div class="card">
+    <h2>📷 Skanna streckkod</h2>
+    <button onclick="startScanner()">Starta kameraskanning</button>
+    <div id="scanner" style="margin-top:12px"></div>
+    <p id="scanmsg" class="muted">Kameran används bara när du startar skanningen.</p>
+  </div>
+  <div class="card">
+    <h2>Produkt</h2>
+    <div class="row"><input id="barcode" inputmode="numeric" placeholder="Streckkod, t.ex. 7310865004705"><button onclick="lookup()">🔎 Sök streckkod</button></div>
+    <div class="row" style="margin-top:10px"><input id="productSearch" type="search" placeholder="Sök med ord, t.ex. Coca-Cola"><button onclick="searchProduct()">🛒 Sök produkt</button></div>
+    <div id="searchResults" style="margin-top:12px"></div>
+    <p class="muted">Du kan skanna streckkoden, skriva in den eller söka på produktnamn.</p>
+  </div>
+  <div id="result"></div>
+</div>
+<script>
+let detector=null,stream=null,scanning=false;
+async function startScanner(){
+ const box=document.getElementById('scanner'),msg=document.getElementById('scanmsg');
+ if(scanning){stopScanner();return;}
+ if(!('BarcodeDetector' in window)){msg.textContent='Direkt skanning stöds inte i den här webbläsaren. Skriv in streckkoden eller sök på produktnamn.';return;}
+ try{
+  detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','qr_code']});
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}}});
+  const v=document.createElement('video');v.autoplay=true;v.playsInline=true;v.muted=true;v.srcObject=stream;
+  v.style.width='100%';v.style.borderRadius='14px';box.innerHTML='';box.appendChild(v);
+  scanning=true;msg.textContent='Rikta kameran mot streckkoden…';scanLoop(v,msg);
+ }catch(e){msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet.';}
+}
+async function scanLoop(v,msg){
+ if(!scanning)return;
+ try{const codes=await detector.detect(v);if(codes.length){document.getElementById('barcode').value=codes[0].rawValue;msg.textContent='Streckkod hittad: '+codes[0].rawValue;stopScanner();lookup();return;}}catch(e){}
+ requestAnimationFrame(()=>scanLoop(v,msg));
+}
+function stopScanner(){scanning=false;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}const b=document.getElementById('scanner');if(b)b.innerHTML='';}
+async function searchProduct(){
+ const q=document.getElementById('productSearch').value.trim(),box=document.getElementById('searchResults');
+ if(!q){box.innerHTML='<div class="muted">Skriv ett produktnamn.</div>';return;}
+ box.innerHTML='<div class="muted">Söker…</div>';
+ try{
+  const r=await fetch('https://world.openfoodfacts.org/cgi/search.pl?search_terms='+encodeURIComponent(q)+'&search_simple=1&action=process&json=1&page_size=8');
+  const d=await r.json(),products=(d.products||[]).filter(x=>x.product_name);
+  if(!products.length){box.innerHTML='<div class="muted">Ingen produkt hittades.</div>';return;}
+  window.searchProducts=products;
+  box.innerHTML=products.map((x,i)=>`<button style="display:block;width:100%;margin:6px 0;text-align:left;background:#f0f2f4;color:#17202a" onclick="selectSearchProduct(${i})"><b>${escapeHtml(x.product_name)}</b><br><span class="muted">${escapeHtml(x.brands||'')} ${x.quantity?'· '+escapeHtml(x.quantity):''}</span></button>`).join('');
+ }catch(e){box.innerHTML='<div class="muted">Kunde inte genomföra sökningen.</div>';}
+}
+function selectSearchProduct(i){render(window.searchProducts[i]);document.getElementById('searchResults').innerHTML='';}
+async function lookup(){
+ const code=document.getElementById('barcode').value.trim(),out=document.getElementById('result');
+ if(!code){out.innerHTML='<div class="card">Ange en streckkod.</div>';return;}
+ out.innerHTML='<div class="card">Hämtar produktdata…</div>';
+ try{
+  const r=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json'),d=await r.json();
+  if(d.status!==1){out.innerHTML='<div class="card"><b>Produkten hittades inte.</b><br>Kontrollera streckkoden eller sök på produktnamnet.</div>';return;}
+  render(d.product);
+ }catch(e){out.innerHTML='<div class="card"><b>Kunde inte hämta produktdata.</b><br>Kontrollera internetanslutningen.</div>';}
+}
+function n(v){return Number(v||0)}
+function render(p){
+ const nut=p.nutriments||{},selected=[...document.querySelectorAll('#profileChecks input:checked')].map(x=>x.value),strict=document.getElementById('strict').value;
+ let scores=[],reasons=[];
+ const sat=n(nut['saturated-fat_100g']),salt=n(nut.salt_100g),sugar=n(nut.sugars_100g),fiber=n(nut.fiber_100g),protein=n(nut.proteins_100g),kcal=n(nut['energy-kcal_100g']);
+ function cholesterolScore(){let x=75-Math.min(35,sat*7)-Math.min(15,n(nut['trans-fat_100g'])*15)+Math.min(12,fiber*2);if(sat>5)reasons.push('Högt mättat fett – mindre gynnsamt vid kolesterolmål.');if(sat<=1.5)reasons.push('Lågt mättat fett – gynnsamt för kolesterolprofilen.');if(fiber>=3)reasons.push('Bra fiberinnehåll.');return Math.max(0,Math.min(100,x));}
+ function weightScore(){let x=85-Math.min(35,kcal/20)-Math.min(20,sugar*1.2)+Math.min(15,fiber*2)+Math.min(10,protein*1.2);if(kcal>250)reasons.push('Relativt energität.');return Math.max(0,Math.min(100,x));}
+ const map={cholesterol:cholesterolScore,weight:weightScore,sugar:()=>Math.max(0,Math.min(100,95-Math.min(70,sugar*3)+Math.min(15,fiber*1.5))),salt:()=>Math.max(0,Math.min(100,95-Math.min(80,salt*55))),fiber:()=>Math.max(0,Math.min(100,40+fiber*12)),protein:()=>Math.max(0,Math.min(100,35+protein*5)),general:()=>Math.max(0,Math.min(100,85-Math.min(25,sat*5)-Math.min(30,sugar*1.2)-Math.min(30,salt*35)+Math.min(12,fiber*2))};
+ const names={cholesterol:'Högt kolesterol',weight:'Viktminskning',sugar:'Mindre socker',salt:'Mindre salt',fiber:'Mer fiber',protein:'Protein',general:'Allmän hälsa'};
+ if(!selected.length)selected.push('general');selected.forEach(k=>scores.push([k,map[k]()]));
+ let score=Math.round(scores.reduce((a,b)=>a+b[1],0)/scores.length);if(strict==='strict')score=Math.max(0,score-7);
+ const cls=score>=70?'good':score>=45?'mid':'bad',verdict=score>=70?'🟢 Bra val':score>=45?'🟡 Med måtta':'🔴 Mindre bra val';
+ document.getElementById('result').innerHTML=`<div class="card"><h2>${escapeHtml(p.product_name||'Okänd produkt')}</h2><div class="muted">${escapeHtml(p.brands||'')} ${p.quantity?'· '+escapeHtml(p.quantity):''}</div><p><span class="${cls} score">${score}/100</span></p><h3>${verdict}</h3><div><b>Profil:</b> ${selected.map(k=>names[k]).join(' · ')} · ${strict==='strict'?'Strikt':'Normal'}</div><div style="margin-top:12px">${scores.map(([k,v])=>`<span class="tag">${names[k]}: <b>${Math.round(v)}/100</b></span>`).join('')}</div><p>${reasons.map(x=>'• '+escapeHtml(x)).join('<br>')}</p></div><div class="card"><h3>Näringsvärde per 100 g</h3>${metric('Energi',nut['energy-kcal_100g'],'kcal')}${metric('Mättat fett',sat,'g')}${metric('Sockerarter',sugar,'g')}${metric('Fiber',fiber,'g')}${metric('Protein',protein,'g')}${metric('Salt',salt,'g')}</div><div class="card"><h3>Ingredienser</h3><div>${escapeHtml(p.ingredients_text||'Ingen ingredienslista tillgänglig.')}</div></div>`;
+}
+function metric(a,b,u){return `<div class="metric"><span>${a}</span><b>${b||0} ${u}</b></div>`}
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));}
+</script>
+</body></html>
