@@ -18,6 +18,7 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 .metric{display:flex;justify-content:space-between;border-bottom:1px solid #eee;padding:9px 0}
 .tag{display:inline-block;padding:6px 9px;border-radius:999px;background:#eef2f4;margin:3px}
 </style>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -57,36 +58,57 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
   <div id="result"></div>
 </div>
 <script>
-let detector=null,stream=null,scanning=false;
 async function startScanner(){
  const box=document.getElementById('scanner'),msg=document.getElementById('scanmsg');
- if(scanning){stopScanner();return;}
- if(!('BarcodeDetector' in window)){msg.textContent='Direkt skanning stöds inte i den här webbläsaren. Skriv in streckkoden eller sök på produktnamn.';return;}
+ if(window.matScanner){
+  try{await window.matScanner.stop();await window.matScanner.clear();}catch(e){}
+  window.matScanner=null;
+  box.innerHTML='';
+  msg.textContent='Kameran används bara när du startar skanningen.';
+  return;
+ }
+ if(typeof Html5Qrcode==='undefined'){
+  msg.textContent='Kameraskannern kunde inte laddas. Kontrollera internetanslutningen och försök igen.';
+  return;
+ }
+ box.innerHTML='<div id="reader" style="width:100%;max-width:520px;margin:12px auto"></div>';
+ msg.textContent='Startar kameran…';
+ const scanner=new Html5Qrcode('reader');
+ window.matScanner=scanner;
  try{
-  detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','qr_code']});
-  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}}});
-  const v=document.createElement('video');v.autoplay=true;v.playsInline=true;v.muted=true;v.srcObject=stream;
-  v.style.width='100%';v.style.borderRadius='14px';box.innerHTML='';box.appendChild(v);
-  scanning=true;msg.textContent='Rikta kameran mot streckkoden…';scanLoop(v,msg);
- }catch(e){msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet.';}
-}
-async function scanLoop(v,msg){
- if(!scanning)return;
- try{const codes=await detector.detect(v);if(codes.length){document.getElementById('barcode').value=codes[0].rawValue;msg.textContent='Streckkod hittad: '+codes[0].rawValue;stopScanner();lookup();return;}}catch(e){}
- requestAnimationFrame(()=>scanLoop(v,msg));
-}
-function stopScanner(){scanning=false;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}const b=document.getElementById('scanner');if(b)b.innerHTML='';}
-async function searchProduct(){
- const q=document.getElementById('productSearch').value.trim(),box=document.getElementById('searchResults');
- if(!q){box.innerHTML='<div class="muted">Skriv ett produktnamn.</div>';return;}
- box.innerHTML='<div class="muted">Söker…</div>';
- try{
-  const r=await fetch('https://world.openfoodfacts.org/cgi/search.pl?search_terms='+encodeURIComponent(q)+'&search_simple=1&action=process&json=1&page_size=8');
-  const d=await r.json(),products=(d.products||[]).filter(x=>x.product_name);
-  if(!products.length){box.innerHTML='<div class="muted">Ingen produkt hittades.</div>';return;}
-  window.searchProducts=products;
-  box.innerHTML=products.map((x,i)=>`<button style="display:block;width:100%;margin:6px 0;text-align:left;background:#f0f2f4;color:#17202a" onclick="selectSearchProduct(${i})"><b>${escapeHtml(x.product_name)}</b><br><span class="muted">${escapeHtml(x.brands||'')} ${x.quantity?'· '+escapeHtml(x.quantity):''}</span></button>`).join('');
- }catch(e){box.innerHTML='<div class="muted">Kunde inte genomföra sökningen.</div>';}
+  await scanner.start(
+   {facingMode:'environment'},
+   {
+    fps:10,
+    qrbox:{width:280,height:140},
+    aspectRatio:1.777778,
+    formatsToSupport:[
+     Html5QrcodeSupportedFormats.EAN_13,
+     Html5QrcodeSupportedFormats.EAN_8,
+     Html5QrcodeSupportedFormats.UPC_A,
+     Html5QrcodeSupportedFormats.UPC_E,
+     Html5QrcodeSupportedFormats.CODE_128,
+     Html5QrcodeSupportedFormats.QR_CODE
+    ]
+   },
+   async decodedText=>{
+    document.getElementById('barcode').value=decodedText;
+    msg.textContent='Streckkod hittad: '+decodedText;
+    try{await scanner.stop();await scanner.clear();}catch(e){}
+    window.matScanner=null;
+    box.innerHTML='';
+    lookup();
+   },
+   ()=>{}
+  );
+  msg.textContent='Rikta kameran mot streckkoden…';
+ }catch(e){
+  console.error(e);
+  msg.textContent='Kunde inte starta kameran. Tillåt kameran i webbläsaren och försök igen.';
+  try{await scanner.clear();}catch(e){}
+  window.matScanner=null;
+  box.innerHTML='';
+ }
 }
 function selectSearchProduct(i){render(window.searchProducts[i]);document.getElementById('searchResults').innerHTML='';}
 async function lookup(){
