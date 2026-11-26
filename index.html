@@ -18,7 +18,7 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 .metric{display:flex;justify-content:space-between;border-bottom:1px solid #eee;padding:9px 0}
 .tag{display:inline-block;padding:6px 9px;border-radius:999px;background:#eef2f4;margin:3px}
 </style>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 </head>
 <body>
 <div class="wrap">
@@ -60,58 +60,100 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 <script>
 async function startScanner(){
  const box=document.getElementById('scanner'),msg=document.getElementById('scanmsg');
- if(window.matScanner){
-  try{await window.matScanner.stop();}catch(e){}
-  try{await window.matScanner.clear();}catch(e){}
-  window.matScanner=null; box.innerHTML='';
+ if(window.matCodeReader){
+  try{window.matCodeReader.reset();}catch(e){}
+  window.matCodeReader=null;
+  box.innerHTML='';
   msg.textContent='Kameran används bara när du startar skanningen.';
   return;
  }
- if(typeof Html5Qrcode==='undefined'){
-  msg.textContent='Kameraskannern kunde inte laddas. Kontrollera internetanslutningen och försök igen.';
+ if(typeof ZXing==='undefined'){
+  msg.textContent='Kameraskannern kunde inte laddas. Kontrollera internetanslutningen.';
   return;
  }
- box.innerHTML='<div id="reader" style="width:100%;max-width:600px;margin:12px auto"></div>';
- msg.textContent='Startar kameran…';
- const scanner=new Html5Qrcode('reader');
- window.matScanner=scanner;
- try{
-  const cameras=await Html5Qrcode.getCameras();
-  if(!cameras || !cameras.length) throw new Error('Ingen kamera hittades');
-  let cameraId=cameras[0].id;
-  const back=cameras.find(c=>/back|rear|environment/i.test(c.label||''));
-  if(back) cameraId=back.id;
 
-  await scanner.start(
-   cameraId,
-   {
-    fps:10,
-    qrbox:{width:280,height:160},
-    aspectRatio:1.777778
-   },
-   async decodedText=>{
-    const input=document.getElementById('barcode');
-    if(input) input.value=decodedText;
-    msg.textContent='Streckkod hittad: '+decodedText;
-    try{await scanner.stop();}catch(e){}
-    try{await scanner.clear();}catch(e){}
-    window.matScanner=null;
-    box.innerHTML='';
-    lookup();
-   },
-   ()=>{}
-  );
-  msg.textContent='Rikta streckkoden mot rutan och håll den stilla…';
+ box.innerHTML='<div style="max-width:620px;margin:12px auto"><video id="barcodeVideo" playsinline muted style="width:100%;border-radius:14px"></video><div style="margin-top:8px;display:flex;gap:8px"><button type="button" onclick="switchScannerCamera()">🔄 Byt kamera</button></div></div>';
+ msg.textContent='Startar kameran…';
+
+ const reader=new ZXing.BrowserMultiFormatReader();
+ window.matCodeReader=reader;
+ window.matScannerDevices=[];
+ window.matScannerIndex=0;
+
+ try{
+  const devices=await ZXing.BrowserCodeReader.listVideoInputDevices();
+  if(!devices || !devices.length) throw new Error('Ingen kamera hittades');
+
+  window.matScannerDevices=devices;
+
+  // Prefer a camera whose label suggests the rear/environment camera.
+  let idx=devices.findIndex(d=>/back|rear|environment|trás|arrière|posterior|principal/i.test(d.label||''));
+  if(idx<0) idx=devices.length>1 ? devices.length-1 : 0;
+  window.matScannerIndex=idx;
+
+  const deviceId=devices[idx].deviceId;
+  const hints=new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[
+    ZXing.BarcodeFormat.EAN_13,
+    ZXing.BarcodeFormat.EAN_8,
+    ZXing.BarcodeFormat.UPC_A,
+    ZXing.BarcodeFormat.UPC_E,
+    ZXing.BarcodeFormat.CODE_128
+  ]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+
+  reader.decodeFromVideoDevice(deviceId,'barcodeVideo',(result,error)=>{
+    if(result){
+      const code=result.getText();
+      const input=document.getElementById('barcode');
+      if(input) input.value=code;
+      msg.textContent='Streckkod hittad: '+code;
+      reader.reset();
+      window.matCodeReader=null;
+      window.matScannerDevices=[];
+      document.getElementById('scanner').innerHTML='';
+      lookup();
+    }
+  },hints);
+
+  msg.textContent='Rikta den bakre kameran mot streckkoden och håll den stilla…';
  }catch(e){
-  console.error('Scanner error:',e);
-  let extra='';
-  if(e && e.name==='NotAllowedError') extra=' Kameraåtkomst nekades.';
-  else if(e && e.name==='NotFoundError') extra=' Ingen kamera hittades.';
-  msg.textContent='Kunde inte starta kameran.'+extra+' Försök igen.';
-  try{await scanner.clear();}catch(e){}
-  window.matScanner=null;
+  console.error(e);
+  msg.textContent='Kunde inte starta kameran. Försök igen.';
+  try{reader.reset();}catch(e){}
+  window.matCodeReader=null;
   box.innerHTML='';
  }
+}
+
+function switchScannerCamera(){
+ const devices=window.matScannerDevices||[];
+ if(!devices.length || !window.matCodeReader) return;
+ window.matScannerIndex=(window.matScannerIndex+1)%devices.length;
+ const deviceId=devices[window.matScannerIndex].deviceId;
+ try{
+  window.matCodeReader.reset();
+  const hints=new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[
+   ZXing.BarcodeFormat.EAN_13,
+   ZXing.BarcodeFormat.EAN_8,
+   ZXing.BarcodeFormat.UPC_A,
+   ZXing.BarcodeFormat.UPC_E,
+   ZXing.BarcodeFormat.CODE_128
+  ]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+  window.matCodeReader.decodeFromVideoDevice(deviceId,'barcodeVideo',(result,error)=>{
+   if(result){
+    const code=result.getText();
+    document.getElementById('barcode').value=code;
+    document.getElementById('scanmsg').textContent='Streckkod hittad: '+code;
+    window.matCodeReader.reset();
+    window.matCodeReader=null;
+    document.getElementById('scanner').innerHTML='';
+    lookup();
+   }
+  },hints);
+ }catch(e){}
 }
 function selectSearchProduct(i){render(window.searchProducts[i]);document.getElementById('searchResults').innerHTML='';}
 async function lookup(){
