@@ -61,7 +61,8 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 async function startScanner(){
  const box=document.getElementById('scanner'),msg=document.getElementById('scanmsg');
  if(window.matScanner){
-  try{await window.matScanner.stop();await window.matScanner.clear();}catch(e){}
+  try{await window.matScanner.stop();}catch(e){}
+  try{await window.matScanner.clear();}catch(e){}
   window.matScanner=null; box.innerHTML='';
   msg.textContent='Kameran används bara när du startar skanningen.';
   return;
@@ -70,46 +71,46 @@ async function startScanner(){
   msg.textContent='Kameraskannern kunde inte laddas. Kontrollera internetanslutningen och försök igen.';
   return;
  }
- box.innerHTML='<div id="reader" style="width:100%;max-width:620px;margin:12px auto"></div>';
+ box.innerHTML='<div id="reader" style="width:100%;max-width:600px;margin:12px auto"></div>';
  msg.textContent='Startar kameran…';
  const scanner=new Html5Qrcode('reader');
  window.matScanner=scanner;
  try{
+  const cameras=await Html5Qrcode.getCameras();
+  if(!cameras || !cameras.length) throw new Error('Ingen kamera hittades');
+  let cameraId=cameras[0].id;
+  const back=cameras.find(c=>/back|rear|environment/i.test(c.label||''));
+  if(back) cameraId=back.id;
+
   await scanner.start(
-   {facingMode:{ideal:'environment'}},
+   cameraId,
    {
-    fps:15,
-    qrbox:function(viewfinderWidth,viewfinderHeight){
-      const width=Math.floor(viewfinderWidth*0.88);
-      const height=Math.min(220,Math.floor(viewfinderHeight*0.42));
-      return {width:Math.max(260,width),height:Math.max(140,height)};
-    },
-    aspectRatio:1.777778,
-    disableFlip:false,
-    showTorchButtonIfSupported:true,
-    formatsToSupport:[
-     Html5QrcodeSupportedFormats.EAN_13,
-     Html5QrcodeSupportedFormats.EAN_8,
-     Html5QrcodeSupportedFormats.UPC_A,
-     Html5QrcodeSupportedFormats.UPC_E,
-     Html5QrcodeSupportedFormats.CODE_128
-    ]
+    fps:10,
+    qrbox:{width:280,height:160},
+    aspectRatio:1.777778
    },
    async decodedText=>{
-    document.getElementById('barcode').value=decodedText;
+    const input=document.getElementById('barcode');
+    if(input) input.value=decodedText;
     msg.textContent='Streckkod hittad: '+decodedText;
-    try{await scanner.stop();await scanner.clear();}catch(e){}
-    window.matScanner=null; box.innerHTML='';
+    try{await scanner.stop();}catch(e){}
+    try{await scanner.clear();}catch(e){}
+    window.matScanner=null;
+    box.innerHTML='';
     lookup();
    },
    ()=>{}
   );
-  msg.textContent='Rikta streckkoden innanför rutan. Håll produkten stilla.';
+  msg.textContent='Rikta streckkoden mot rutan och håll den stilla…';
  }catch(e){
-  console.error(e);
-  msg.textContent='Kunde inte starta kameran. Tillåt kameran i webbläsaren och försök igen.';
+  console.error('Scanner error:',e);
+  let extra='';
+  if(e && e.name==='NotAllowedError') extra=' Kameraåtkomst nekades.';
+  else if(e && e.name==='NotFoundError') extra=' Ingen kamera hittades.';
+  msg.textContent='Kunde inte starta kameran.'+extra+' Försök igen.';
   try{await scanner.clear();}catch(e){}
-  window.matScanner=null; box.innerHTML='';
+  window.matScanner=null;
+  box.innerHTML='';
  }
 }
 function selectSearchProduct(i){render(window.searchProducts[i]);document.getElementById('searchResults').innerHTML='';}
