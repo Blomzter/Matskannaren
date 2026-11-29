@@ -61,6 +61,9 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 <script>
 let scanning=false, camStream=null, scanTimer=null, camVideo=null;
 
+// Stop the camera when the app is backgrounded (privacy + battery).
+document.addEventListener('visibilitychange',()=>{ if(document.hidden)stopScanner(); });
+
 function showScanError(msg,e){
  const err=(e&&e.name)||'';
  if(err==='NotAllowedError'||err==='SecurityError'){
@@ -132,6 +135,29 @@ async function startScanner(){
  }
  const vt=stream.getVideoTracks()[0];
  if(vt)vt.onended=()=>{ msg.textContent='Kameraströmmen avslutades – försök igen.'; stopScanner(); };
+ // Torch + zoom buttons when the camera exposes them (Android Chrome, newer Safari).
+ try{
+   const caps=vt.getCapabilities&&vt.getCapabilities();
+   if(caps&&(caps.torch||caps.zoom)){
+     const ctl=document.createElement('div');
+     ctl.style.marginTop='8px';
+     ctl.style.display='flex';
+     ctl.style.gap='8px';
+     if(caps.torch){
+       const b=document.createElement('button');b.type='button';b.textContent='🔦 Ficklampa';
+       let on=false;
+       b.onclick=()=>{on=!on;vt.applyConstraints({advanced:[{torch:on}]}).catch(()=>{b.style.display='none';});b.textContent=on?'🔦 Släck lampan':'🔦 Ficklampa';};
+       ctl.appendChild(b);
+     }
+     if(caps.zoom&&caps.zoom.max>1.5){
+       const b=document.createElement('button');b.type='button';b.textContent='🔍 Zoom 2x';
+       let on=false;
+       b.onclick=()=>{on=!on;const z=on?Math.min(2,caps.zoom.max):1;vt.applyConstraints({advanced:[{zoom:z}]}).catch(()=>{b.style.display='none';});b.textContent=on?'🔍 Zoom 1x':'🔍 Zoom 2x';};
+       ctl.appendChild(b);
+     }
+     box.appendChild(ctl);
+   }
+ }catch(e){}
  startDecoding(video,msg);
 }
 
@@ -162,8 +188,8 @@ async function startDecoding(video,msg){
  const canvas=document.createElement('canvas');
  const ctx=canvas.getContext?canvas.getContext('2d',{willReadFrequently:true}):null;
  if(!ctx)zxing=null;
- const engines=[detector?'native':null,zxing?'zxing':null].filter(Boolean).join('+')||'inga';
- let pending=null,lastCode=null,lastCodeAt=0,ticks=0;
+ const engines=()=>[detector?'native':null,zxing?'zxing':null].filter(Boolean).join('+')||'inga';
+ let pending=null,lastCode=null,lastCodeAt=0,ticks=0,lastZx=0,hinted=false;
  const onScan=code=>{
    const now=Date.now();
    if(code===lastCode&&now-lastCodeAt<4000)return;
@@ -177,21 +203,31 @@ async function startDecoding(video,msg){
    if(v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
    pending=v;
  };
+ // If several codes are visible, prefer a numeric EAN/UPC (it's the food product, not a promo QR).
+ const preferCode=vals=>{
+   for(const v of vals)if(/^\d{8}$|^\d{12}$|^\d{13}$/.test(v))return v;
+   for(const v of vals)if(v)return v;
+   return null;
+ };
  const tick=async()=>{
    if(!scanning)return;
    ticks++;
-   if(ticks%10===1)msg.textContent='Söker… ('+ticks+') ['+engines+'] video:'+video.readyState+'/'+(video.videoWidth||0)+'x'+(video.videoHeight||0)+(video.paused?' pausad':'');
+   const now=Date.now();
+   if(!hinted&&ticks>=100&&!lastCode)hinted=true;
+   if(ticks%10===1)msg.textContent=(hinted?'Tips: håll kameran 10–15 cm från koden, i bra ljus, och håll still. ':'')+'Söker… ('+ticks+') ['+engines()+'] video:'+video.readyState+'/'+(video.videoWidth||0)+'x'+(video.videoHeight||0)+(video.paused?' pausad':'');
    if(video.readyState>=2&&video.videoWidth>0){
      if(detector){
        try{
          const codes=await detector.detect(video);
          nativeErrs=0;
-         if(codes&&codes.length)handle(codes[0].rawValue);
+         if(codes&&codes.length)handle(preferCode(codes.map(c=>c.rawValue)));
        }catch(e){ if(++nativeErrs>=5)detector=null; }
      }
-     if(zxing){
+     // Full-resolution snapshots decode small EAN barcodes far better than downscaled ones.
+     if(zxing&&now-lastZx>=500){
+       lastZx=now;
        try{
-         const w=640,h=Math.max(1,Math.round(video.videoHeight*w/video.videoWidth));
+         const w=Math.min(video.videoWidth,1280),h=Math.max(1,Math.round(video.videoHeight*w/video.videoWidth));
          canvas.width=w; canvas.height=h;
          ctx.drawImage(video,0,0,w,h);
          const img=ctx.getImageData(0,0,w,h);
@@ -203,9 +239,9 @@ async function startDecoding(video,msg){
        }catch(e){ /* NotFoundException = inget i bilden */ }
      }
    }
-   scanTimer=setTimeout(tick,200);
+   scanTimer=setTimeout(tick,150);
  };
- msg.textContent='Kamera igång ['+engines+'] – rikta mot streckkoden…';
+ msg.textContent='Kamera igång ['+engines()+'] – rikta mot streckkoden…';
  tick();
 }
 
@@ -242,7 +278,7 @@ async function lookup(){
       if(d2.status===1)d=d2;
     }catch(_){}
   }
-  if(d.status!==1){out.innerHTML='<div class="card"><b>Produkten hittades inte.</b><br>Kontrollera streckkoden eller sök på produktnamnet.</div>';return;}
+  if(d.status!==1){out.innerHTML='<div class="card"><b>Produkten hittades inte.</b><br>Kontrollera streckkoden eller sök på produktnamnet.<br><a href="https://world.openfoodfacts.org/cgi/product.pl?type=add&code='+encodeURIComponent(code)+'" target="_blank" rel="noopener">Hjälp till – lägg till produkten i databasen</a></div>';return;}
   render(d.product);
  }catch(e){out.innerHTML='<div class="card"><b>Kunde inte hämta produktdata.</b><br>Kontrollera internetanslutningen.</div>';}
 }
