@@ -205,7 +205,7 @@ async function startDecoding(video,msg){
  const ctx=canvas.getContext?canvas.getContext('2d',{willReadFrequently:true}):null;
  if(!ctx)zxing=null;
  const engines=()=>[detector?'native':null,zxing?'zxing':null].filter(Boolean).join('+')||'inga';
- let pending=null,lastCode=null,lastCodeAt=0,ticks=0,lastZx=0,hinted=false;
+ let pending=null,lastCode=null,lastCodeAt=0,ticks=0,lastZx=0,hinted=false,canvasMean=-1,detCount=0,canvasWarned=false;
  const onScan=code=>{
    const now=Date.now();
    if(code===lastCode&&now-lastCodeAt<4000)return;
@@ -217,6 +217,7 @@ async function startDecoding(video,msg){
  };
  const handle=v=>{
    if(!v)return;
+   detCount++;
    if(v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
    pending=v;
  };
@@ -231,7 +232,7 @@ async function startDecoding(video,msg){
    ticks++;
    const now=Date.now();
    if(!hinted&&ticks>=100&&!lastCode)hinted=true;
-   if(ticks%10===1)msg.textContent=(hinted?'Tips: håll kameran 10–15 cm från koden, i bra ljus, och håll still. ':'')+'Söker… ('+ticks+') ['+engines()+'] video:'+video.readyState+'/'+(video.videoWidth||0)+'x'+(video.videoHeight||0)+(video.paused?' pausad':'');
+   if(ticks%10===1)msg.textContent=(hinted?'Tips: håll kameran 10–15 cm från koden, i bra ljus, och håll still. ':'')+'Söker… ('+ticks+') ['+engines()+'] | video:'+video.readyState+'/'+(video.videoWidth||0)+'x'+(video.videoHeight||0)+(video.paused?' pausad':'')+(zxing?' | canvas:'+(canvasMean<0?'?':canvasMean)+(canvasWarned?' SVART BILD!':''):'')+' | det:'+detCount;
    if(video.readyState>=2&&video.videoWidth>0){
      if(detector){
        try{
@@ -248,6 +249,10 @@ async function startDecoding(video,msg){
          canvas.width=w; canvas.height=h;
          ctx.drawImage(video,0,0,w,h);
          const img=ctx.getImageData(0,0,w,h);
+         let sum=0,cnt=0;const dd=img.data;
+         for(let i=0;i<dd.length;i+=256){sum+=dd[i]+dd[i+1]+dd[i+2];cnt++;}
+         if(cnt)canvasMean=Math.round(sum/(cnt*3));
+         if(!canvasWarned&&ticks>60&&canvasMean>=0&&canvasMean<6){canvasWarned=true;msg.textContent='Kamerabilden når inte avkodaren (svart bild) – använd sökfältet eller testa i Safari.';}
          const source=new ZXing.RGBLuminanceSource(img.data,w,h);
          const bitmap=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(source));
          zxing.reset();
