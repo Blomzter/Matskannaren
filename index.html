@@ -57,9 +57,9 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
   </div>
   <div id="result"></div>
 </div>
-<script src="./html5-qrcode.min.js"></script>
+<script src="./zxing.min.js"></script>
 <script>
-let qrScanner=null, scanning=false, nativeStream=null, nativeTimer=null, nativeVideo=null;
+let scanning=false, camStream=null, scanTimer=null, camVideo=null;
 
 function showScanError(msg,e){
  const err=(e&&e.name)||'';
@@ -79,25 +79,10 @@ async function startScanner(){
    msg.textContent='Kameran kräver att appen öppnas via https://. Skriv in streckkoden eller sök på produktnamn istället.';
    return;
  }
- let lastErr=null;
- // iOS 17.4+/Safari: prefer the native BarcodeDetector directly on the video element – far more reliable than the zxing loop on iPhone.
- if('BarcodeDetector' in window){
-   try{ await runNativeScanner(msg); return; }
-   catch(e){ lastErr=e; try{await stopScanner();}catch(_){} }
+ if(typeof ZXing==='undefined' && !('BarcodeDetector' in window)){
+   msg.textContent='Skanningsbiblioteket kunde inte laddas. Kontrollera internetanslutningen och ladda om sidan.';
+   return;
  }
- if(typeof Html5Qrcode!=='undefined'){
-   try{
-     msg.textContent='Startar kamera…';
-     await navigator.mediaDevices.getUserMedia({video:true,audio:false}).then(s=>s.getTracks().forEach(t=>t.stop()));
-     await runCamera(msg);
-     return;
-   }catch(e){ lastErr=e; }
- }
- if(lastErr)showScanError(msg,lastErr);
- else msg.textContent='Skanningsbiblioteket kunde inte laddas. Kontrollera internetanslutningen och ladda om sidan.';
-}
-
-async function runNativeScanner(msg){
  const box=document.getElementById('scanner');
  box.innerHTML='';
  const video=document.createElement('video');
@@ -108,19 +93,64 @@ async function runNativeScanner(msg){
  video.style.borderRadius='12px';
  video.style.background='#000';
  box.appendChild(video);
- const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}}});
- nativeStream=stream;
- nativeVideo=video;
+ // Camera plans: rear camera first; on iPhone the last enumerated videoinput is usually the rear camera.
+ const plans=[
+   {audio:false,video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}}},
+   {audio:false,video:{facingMode:'environment'}},
+   {audio:false,video:true},
+   'enumerate'
+ ];
+ let stream=null,lastErr=null;
+ for(const p of plans){
+   try{
+     let c=p;
+     if(p==='enumerate'){
+       const devices=await navigator.mediaDevices.enumerateDevices();
+       const cams=(devices||[]).filter(d=>d.kind==='videoinput');
+       if(!cams.length)throw new Error('No camera');
+       c={audio:false,video:{deviceId:{exact:cams[cams.length-1].deviceId}}};
+     }
+     stream=await navigator.mediaDevices.getUserMedia(c);
+     break;
+   }catch(e){ lastErr=e; if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;} }
+ }
+ if(!stream){ showScanError(msg,lastErr); return; }
+ camStream=stream;
+ camVideo=video;
  video.srcObject=stream;
- await video.play();
+ try{ await video.play(); }catch(e){ /* some webviews start playback on loadeddata anyway */ }
+ startDecoding(video,msg);
+}
+
+async function startDecoding(video,msg){
  scanning=true;
- msg.textContent='Rikta kameran mot streckkoden…';
- let supported=[];
- try{ supported=await BarcodeDetector.getSupportedFormats(); }catch(e){}
- const wanted=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf','qr_code'];
- const use=wanted.filter(f=>!supported.length||supported.includes(f));
- const detector=new BarcodeDetector(use.length?{formats:use}:{});
- let pending=null, lastCode=null, lastCodeAt=0, ticks=0, errStreak=0;
+ // Decoder 1: native BarcodeDetector (Safari 17.4+). Disabled after repeated errors (e.g. WKWebView in DuckDuckGo).
+ let detector=null,nativeErrs=0;
+ if('BarcodeDetector' in window){
+   try{
+     let supported=[];
+     try{ supported=await BarcodeDetector.getSupportedFormats(); }catch(e){}
+     const wanted=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf','qr_code'];
+     const use=wanted.filter(f=>!supported.length||supported.includes(f));
+     detector=new BarcodeDetector(use.length?{formats:use}:{});
+   }catch(e){ detector=null; }
+ }
+ // Decoder 2: zxing on a downscaled canvas snapshot – works in any iOS WKWebView (Safari, DuckDuckGo, Chrome).
+ let zxing=null;
+ try{
+   if(typeof ZXing!=='undefined'){
+     const hints=new Map();
+     hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[ZXing.BarcodeFormat.EAN_13,ZXing.BarcodeFormat.EAN_8,ZXing.BarcodeFormat.UPC_A,ZXing.BarcodeFormat.UPC_E,ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.CODE_39,ZXing.BarcodeFormat.ITF,ZXing.BarcodeFormat.QR_CODE]);
+     hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+     zxing=new ZXing.MultiFormatReader();
+     zxing.setHints(hints);
+   }
+ }catch(e){ zxing=null; }
+ const canvas=document.createElement('canvas');
+ const ctx=canvas.getContext?canvas.getContext('2d',{willReadFrequently:true}):null;
+ if(!ctx)zxing=null;
+ const engines=[detector?'native':null,zxing?'zxing':null].filter(Boolean).join('+')||'inga';
+ let pending=null,lastCode=null,lastCodeAt=0,ticks=0;
  const onScan=code=>{
    const now=Date.now();
    if(code===lastCode&&now-lastCodeAt<4000)return;
@@ -129,91 +159,48 @@ async function runNativeScanner(msg){
    msg.textContent='Streckkod hittad: '+code;
    lookup();
  };
+ const handle=v=>{
+   if(!v)return;
+   if(v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
+   pending=v;
+ };
  const tick=async()=>{
    if(!scanning)return;
    ticks++;
-   if(ticks%7===1)msg.textContent='Söker… ('+ticks+')';
-   try{
-     if(video.readyState>=2&&video.videoWidth>0){
-       const codes=await detector.detect(video);
-       errStreak=0;
-       if(codes&&codes.length){
-         const v=codes[0].rawValue;
-         if(v&&v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
-         pending=v||null;
-       }else pending=null;
+   if(ticks%10===1)msg.textContent='Söker… ('+ticks+') ['+engines+']';
+   if(video.readyState>=2&&video.videoWidth>0){
+     if(detector){
+       try{
+         const codes=await detector.detect(video);
+         nativeErrs=0;
+         if(codes&&codes.length)handle(codes[0].rawValue);
+       }catch(e){ if(++nativeErrs>=5)detector=null; }
      }
-   }catch(e){
-     errStreak++;
-     if(errStreak>=5){
-       msg.textContent='Detektering misslyckas här – provar reservmotor…';
-       try{await stopScanner();}catch(_){}
-       runCamera(msg);
-       return;
+     if(zxing){
+       try{
+         const w=640,h=Math.max(1,Math.round(video.videoHeight*w/video.videoWidth));
+         canvas.width=w; canvas.height=h;
+         ctx.drawImage(video,0,0,w,h);
+         const img=ctx.getImageData(0,0,w,h);
+         const source=new ZXing.RGBLuminanceSource(img.data,w,h);
+         const bitmap=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(source));
+         zxing.reset();
+         const res=zxing.decode(bitmap);
+         handle(res.getText());
+       }catch(e){ /* NotFoundException = inget i bilden */ }
      }
    }
-   nativeTimer=setTimeout(tick,150);
+   scanTimer=setTimeout(tick,200);
  };
- msg.textContent='Kamera igång (native) – rikta mot streckkoden…';
+ msg.textContent='Kamera igång ['+engines+'] – rikta mot streckkoden…';
  tick();
-}
-
-async function runCamera(msg){
- const box=document.getElementById('scanner');
- const onScan=decodedText=>{
-   document.getElementById('barcode').value=decodedText;
-   msg.textContent='Streckkod hittad: '+decodedText;
-   stopScanner();
-   lookup();
- };
- const formats=[
-   Html5QrcodeSupportedFormats.EAN_13,
-   Html5QrcodeSupportedFormats.EAN_8,
-   Html5QrcodeSupportedFormats.UPC_A,
-   Html5QrcodeSupportedFormats.UPC_E,
-   Html5QrcodeSupportedFormats.CODE_128,
-   Html5QrcodeSupportedFormats.CODE_39,
-   Html5QrcodeSupportedFormats.ITF
- ];
- const full={fps:15,qrbox:{width:320,height:180},formatsToSupport:formats};
- // iPhone/Safari: rear camera via facingMode first, then explicit enumeration (rear is usually listed last on iOS), then minimal config.
- const plans=[[{facingMode:'environment'},full],['enumerate',full],[{facingMode:'environment'},{fps:10}]];
- for(const [cam,cfg] of plans){
-   box.innerHTML='';
-   qrScanner=new Html5Qrcode('scanner');
-   scanning=true;
-   msg.textContent='Kamera igång (zxing) – rikta mot streckkoden…';
-   try{
-     let camArg=cam;
-     if(cam==='enumerate'){
-       const cams=await Html5Qrcode.getCameras();
-       if(!cams||!cams.length)throw new Error('No camera');
-       camArg=cams[cams.length-1].id;
-     }
-     await qrScanner.start(camArg,cfg,onScan,()=>{});
-     return;
-   }catch(e){
-     try{await qrScanner.stop();}catch(_){}
-     try{await qrScanner.clear();}catch(_){}
-     qrScanner=null;
-     if(!scanning)return;
-   }
- }
- scanning=false;
- box.innerHTML='';
- msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet (Inställningar → Safari/DuckDuckGo → Kamera) och försök igen.';
 }
 
  async function stopScanner(){
  scanning=false;
- if(nativeTimer){clearTimeout(nativeTimer);nativeTimer=null;}
- if(nativeStream){nativeStream.getTracks().forEach(t=>t.stop());nativeStream=null;}
- nativeVideo=null;
- if(qrScanner){
-   try{await qrScanner.stop();}catch(e){}
-   try{await qrScanner.clear();}catch(e){}
-   qrScanner=null;
- }
+ if(scanTimer){clearTimeout(scanTimer);scanTimer=null;}
+ if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null;}
+ camVideo=null;
  const b=document.getElementById('scanner');if(b)b.innerHTML='';
 
 }

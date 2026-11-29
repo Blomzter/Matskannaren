@@ -1,6 +1,6 @@
-const CACHE_NAME = "matskannaren-v3";
+const CACHE_NAME = "matskannaren-v4";
 
-const FILES = ["./", "./index.html", "./manifest.json", "./icon.svg", "./apple-touch-icon.png", "./html5-qrcode.min.js"];
+const FILES = ["./", "./index.html", "./manifest.json", "./icon.svg", "./apple-touch-icon.png", "./zxing.min.js"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(FILES)));
