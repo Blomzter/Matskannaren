@@ -59,10 +59,13 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
 </div>
 <script src="./zxing.min.js"></script>
 <script>
-let scanning=false, camStream=null, scanTimer=null, camVideo=null;
+let scanning=false, camStream=null, scanTimer=null, camVideo=null, audioCtx=null;
 
 // Stop the camera when the app is backgrounded (privacy + battery).
 document.addEventListener('visibilitychange',()=>{ if(document.hidden)stopScanner(); });
+
+function beep(){try{if(!audioCtx){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;audioCtx=new AC();}const o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=880;g.gain.value=0.12;o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+0.15);}catch(e){}}
+function buzz(){try{if(navigator.vibrate)navigator.vibrate(80);}catch(e){}}
 
 function showScanError(msg,e){
  const err=(e&&e.name)||'';
@@ -95,7 +98,20 @@ async function startScanner(){
  video.style.width='100%';
  video.style.borderRadius='12px';
  video.style.background='#000';
- box.appendChild(video);
+ // Audio context created during the click gesture so the beep works on iOS too.
+ try{const AC=window.AudioContext||window.webkitAudioContext;if(AC)audioCtx=new AC();}catch(e){}
+ const wrap=document.createElement('div');
+ wrap.style.position='relative';
+ const frame=document.createElement('div');
+ frame.style.position='absolute';
+ frame.style.left='7.5%';frame.style.width='85%';frame.style.top='37%';frame.style.height='26%';
+ frame.style.border='2px solid rgba(255,255,255,0.95)';
+ frame.style.borderRadius='12px';
+ frame.style.boxShadow='0 0 0 2000px rgba(0,0,0,0.28)';
+ frame.style.pointerEvents='none';
+ wrap.appendChild(video);
+ wrap.appendChild(frame);
+ box.appendChild(wrap);
  // Camera plans: rear camera first; on iPhone the last enumerated videoinput is usually the rear camera.
  const plans=[
    {audio:false,video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}}},
@@ -196,6 +212,7 @@ async function startDecoding(video,msg){
    lastCode=code; lastCodeAt=now;
    document.getElementById('barcode').value=code;
    msg.textContent='Streckkod hittad: '+code;
+   beep();buzz();
    lookup();
  };
  const handle=v=>{
