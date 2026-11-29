@@ -118,7 +118,20 @@ async function startScanner(){
  camStream=stream;
  camVideo=video;
  video.srcObject=stream;
- try{ await video.play(); }catch(e){ /* some webviews start playback on loadeddata anyway */ }
+ video.setAttribute('muted','');
+ // Wait for metadata, then play; retry on canplay if the first play() is rejected (Android autoplay quirks).
+ try{
+   await new Promise(res=>{ if(video.readyState>=1)return res(); const t=setTimeout(res,1500); video.addEventListener('loadedmetadata',()=>{clearTimeout(t);res();},{once:true}); });
+   await video.play();
+ }catch(e){}
+ if(video.paused){
+   try{
+     await new Promise(res=>{ const t=setTimeout(res,2000); video.addEventListener('canplay',()=>{clearTimeout(t);res();},{once:true}); });
+     await video.play();
+   }catch(e){}
+ }
+ const vt=stream.getVideoTracks()[0];
+ if(vt)vt.onended=()=>{ msg.textContent='Kameraströmmen avslutades – försök igen.'; stopScanner(); };
  startDecoding(video,msg);
 }
 
@@ -167,7 +180,7 @@ async function startDecoding(video,msg){
  const tick=async()=>{
    if(!scanning)return;
    ticks++;
-   if(ticks%10===1)msg.textContent='Söker… ('+ticks+') ['+engines+']';
+   if(ticks%10===1)msg.textContent='Söker… ('+ticks+') ['+engines+'] video:'+video.readyState+'/'+(video.videoWidth||0)+'x'+(video.videoHeight||0)+(video.paused?' pausad':'');
    if(video.readyState>=2&&video.videoWidth>0){
      if(detector){
        try{
