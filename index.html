@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f5f6f7">
 <link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <title>MatSkannaren</title>
 <style>
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;background:#f5f6f7;color:#17202a}
@@ -56,68 +57,81 @@ button{background:#17202a;color:white;border:0;cursor:pointer}
   </div>
   <div id="result"></div>
 </div>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="./html5-qrcode.min.js"></script>
 <script>
-let qrScanner=null, scanning=false, cameraId=null, cameras=[];
+let qrScanner=null, scanning=false;
 
 async function startScanner(){
- const box=document.getElementById('scanner'),msg=document.getElementById('scanmsg');
+ const msg=document.getElementById('scanmsg');
  if(scanning){stopScanner();return;}
+ if(typeof Html5Qrcode==='undefined'){
+   msg.textContent='Skanningsbiblioteket kunde inte laddas. Kontrollera internetanslutningen och ladda om sidan.';
+   return;
+ }
  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-   msg.textContent='Kameran stöds inte i den här webbläsaren. Skriv in streckkoden eller sök på produktnamn.';
+   msg.textContent='Kameran kräver att appen öppnas via https://. Skriv in streckkoden eller sök på produktnamn istället.';
    return;
  }
  try{
    msg.textContent='Startar kamera…';
    await navigator.mediaDevices.getUserMedia({video:true,audio:false}).then(s=>s.getTracks().forEach(t=>t.stop()));
-   cameras=await Html5Qrcode.getCameras();
-   if(!cameras || !cameras.length){throw new Error('No camera');}
-   const rear=cameras.find(c=>/back|rear|environment|world|baksida|bakre/i.test(c.label));
-   cameraId=(rear||cameras[0]).id;
-   await runCamera(cameraId,msg);
+   await runCamera(msg);
  }catch(e){
-   msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet i DuckDuckGo.';
+   const err=(e&&e.name)||'';
+   if(err==='NotAllowedError'||err==='SecurityError'){
+     msg.textContent='Kamerabehörighet nekad. Tillåt kamera i Inställningar → Safari/DuckDuckGo → Kamera.'+(window.navigator.standalone?' På äldre iOS fungerar kameran bara i en vanlig Safari-flik, inte från hemskärmen.':'');
+   }else if(err==='NotFoundError'){
+     msg.textContent='Ingen kamera hittades på enheten.';
+   }else{
+     msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet och försök igen.';
+   }
  }
 }
 
-async function runCamera(id,msg){
-  const box=document.getElementById('scanner');
- box.innerHTML='';
- qrScanner=new Html5Qrcode('scanner');
- scanning=true;
- msg.textContent='Rikta kameran mot streckkoden…';
- try{
-   await qrScanner.start(
-     id,
-     {
-       fps:15,
-       qrbox:{width:320,height:180},
-       aspectRatio:1.777778,
-       formatsToSupport: [
-         Html5QrcodeSupportedFormats.EAN_13,
-         Html5QrcodeSupportedFormats.EAN_8,
-         Html5QrcodeSupportedFormats.UPC_A,
-         Html5QrcodeSupportedFormats.UPC_E,
-         Html5QrcodeSupportedFormats.CODE_128,
-         Html5QrcodeSupportedFormats.CODE_39,
-         Html5QrcodeSupportedFormats.ITF
-       ]
-     },
-     decodedText=>{
-       document.getElementById('barcode').value=decodedText;
-       msg.textContent='Streckkod hittad: '+decodedText;
-       stopScanner();
-       lookup();
-     },
-     ()=>{}
-   );
- }catch(e){
-   scanning=false;
-   try{await qrScanner.clear();}catch(_){}
-   qrScanner=null;
+async function runCamera(msg){
+ const box=document.getElementById('scanner');
+ const onScan=decodedText=>{
+   document.getElementById('barcode').value=decodedText;
+   msg.textContent='Streckkod hittad: '+decodedText;
+   stopScanner();
+   lookup();
+ };
+ const formats=[
+   Html5QrcodeSupportedFormats.EAN_13,
+   Html5QrcodeSupportedFormats.EAN_8,
+   Html5QrcodeSupportedFormats.UPC_A,
+   Html5QrcodeSupportedFormats.UPC_E,
+   Html5QrcodeSupportedFormats.CODE_128,
+   Html5QrcodeSupportedFormats.CODE_39,
+   Html5QrcodeSupportedFormats.ITF
+ ];
+ const full={fps:15,qrbox:{width:320,height:180},formatsToSupport:formats,experimentalFeatures:{useBarCodeDetectorIfSupported:true}};
+ // iPhone/Safari: rear camera via facingMode first, then explicit enumeration (rear is usually listed last on iOS), then minimal config.
+ const plans=[[{facingMode:'environment'},full],['enumerate',full],[{facingMode:'environment'},{fps:10}]];
+ for(const [cam,cfg] of plans){
    box.innerHTML='';
-   msg.textContent='Kunde inte starta vald kamera. Försök igen.';
+   qrScanner=new Html5Qrcode('scanner');
+   scanning=true;
+   msg.textContent='Rikta kameran mot streckkoden…';
+   try{
+     let camArg=cam;
+     if(cam==='enumerate'){
+       const cams=await Html5Qrcode.getCameras();
+       if(!cams||!cams.length)throw new Error('No camera');
+       camArg=cams[cams.length-1].id;
+     }
+     await qrScanner.start(camArg,cfg,onScan,()=>{});
+     return;
+   }catch(e){
+     try{await qrScanner.stop();}catch(_){}
+     try{await qrScanner.clear();}catch(_){}
+     qrScanner=null;
+     if(!scanning)return;
+   }
  }
+ scanning=false;
+ box.innerHTML='';
+ msg.textContent='Kunde inte starta kameran. Kontrollera kamerabehörighet (Inställningar → Safari/DuckDuckGo → Kamera) och försök igen.';
 }
 
  async function stopScanner(){
@@ -148,7 +162,13 @@ async function lookup(){
  if(!code){out.innerHTML='<div class="card">Ange en streckkod.</div>';return;}
  out.innerHTML='<div class="card">Hämtar produktdata…</div>';
  try{
-  const r=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json'),d=await r.json();
+  let d=await (await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json')).json();
+  if(d.status!==1){
+    try{
+      const d2=await (await fetch('https://se.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json')).json();
+      if(d2.status===1)d=d2;
+    }catch(_){}
+  }
   if(d.status!==1){out.innerHTML='<div class="card"><b>Produkten hittades inte.</b><br>Kontrollera streckkoden eller sök på produktnamnet.</div>';return;}
   render(d.product);
  }catch(e){out.innerHTML='<div class="card"><b>Kunde inte hämta produktdata.</b><br>Kontrollera internetanslutningen.</div>';}
