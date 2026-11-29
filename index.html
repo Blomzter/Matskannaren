@@ -120,17 +120,24 @@ async function runNativeScanner(msg){
  const wanted=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf','qr_code'];
  const use=wanted.filter(f=>!supported.length||supported.includes(f));
  const detector=new BarcodeDetector(use.length?{formats:use}:{});
+ let pending=null, lastCode=null, lastCodeAt=0;
  const onScan=code=>{
+   const now=Date.now();
+   if(code===lastCode&&now-lastCodeAt<4000)return;
+   lastCode=code; lastCodeAt=now;
    document.getElementById('barcode').value=code;
    msg.textContent='Streckkod hittad: '+code;
-   stopScanner();
    lookup();
  };
  const tick=async()=>{
    if(!scanning)return;
    try{
      const codes=await detector.detect(video);
-     if(codes&&codes.length){onScan(codes[0].rawValue);return;}
+     if(codes&&codes.length){
+       const v=codes[0].rawValue;
+       if(v&&v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
+       pending=v||null;
+     }else pending=null;
    }catch(e){}
    nativeTimer=setTimeout(tick,150);
  };
@@ -226,6 +233,17 @@ async function lookup(){
  }catch(e){out.innerHTML='<div class="card"><b>Kunde inte hämta produktdata.</b><br>Kontrollera internetanslutningen.</div>';}
 }
 function n(v){return Number(v||0)}
+function checkSumOk(code){
+ const nn=code.length,d=code.split('').map(Number);
+ let sum=0;
+ for(let i=0;i<nn-1;i++){const w=(nn%2===1)?(i%2===0?1:3):(i%2===0?3:1);sum+=d[i]*w;}
+ return (10-sum%10)%10===d[nn-1];
+}
+function plausibleCode(c){
+ if(!c||c.length<6)return false;
+ if(/^\d{8}$/.test(c)||/^\d{12}$/.test(c)||/^\d{13}$/.test(c))return checkSumOk(c);
+ return true;
+}
 function render(p){
  const nut=p.nutriments||{},selected=[...document.querySelectorAll('#profileChecks input:checked')].map(x=>x.value),strict=document.getElementById('strict').value;
  let scores=[],reasons=[];
