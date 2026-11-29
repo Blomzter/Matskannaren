@@ -120,7 +120,7 @@ async function runNativeScanner(msg){
  const wanted=['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf','qr_code'];
  const use=wanted.filter(f=>!supported.length||supported.includes(f));
  const detector=new BarcodeDetector(use.length?{formats:use}:{});
- let pending=null, lastCode=null, lastCodeAt=0;
+ let pending=null, lastCode=null, lastCodeAt=0, ticks=0, errStreak=0;
  const onScan=code=>{
    const now=Date.now();
    if(code===lastCode&&now-lastCodeAt<4000)return;
@@ -131,16 +131,30 @@ async function runNativeScanner(msg){
  };
  const tick=async()=>{
    if(!scanning)return;
+   ticks++;
+   if(ticks%7===1)msg.textContent='Söker… ('+ticks+')';
    try{
-     const codes=await detector.detect(video);
-     if(codes&&codes.length){
-       const v=codes[0].rawValue;
-       if(v&&v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
-       pending=v||null;
-     }else pending=null;
-   }catch(e){}
+     if(video.readyState>=2&&video.videoWidth>0){
+       const codes=await detector.detect(video);
+       errStreak=0;
+       if(codes&&codes.length){
+         const v=codes[0].rawValue;
+         if(v&&v===pending&&plausibleCode(v)){onScan(v);pending=null;return;}
+         pending=v||null;
+       }else pending=null;
+     }
+   }catch(e){
+     errStreak++;
+     if(errStreak>=5){
+       msg.textContent='Detektering misslyckas här – provar reservmotor…';
+       try{await stopScanner();}catch(_){}
+       runCamera(msg);
+       return;
+     }
+   }
    nativeTimer=setTimeout(tick,150);
  };
+ msg.textContent='Kamera igång (native) – rikta mot streckkoden…';
  tick();
 }
 
@@ -161,14 +175,14 @@ async function runCamera(msg){
    Html5QrcodeSupportedFormats.CODE_39,
    Html5QrcodeSupportedFormats.ITF
  ];
- const full={fps:15,qrbox:{width:320,height:180},formatsToSupport:formats,experimentalFeatures:{useBarCodeDetectorIfSupported:true}};
+ const full={fps:15,qrbox:{width:320,height:180},formatsToSupport:formats};
  // iPhone/Safari: rear camera via facingMode first, then explicit enumeration (rear is usually listed last on iOS), then minimal config.
  const plans=[[{facingMode:'environment'},full],['enumerate',full],[{facingMode:'environment'},{fps:10}]];
  for(const [cam,cfg] of plans){
    box.innerHTML='';
    qrScanner=new Html5Qrcode('scanner');
    scanning=true;
-   msg.textContent='Rikta kameran mot streckkoden…';
+   msg.textContent='Kamera igång (zxing) – rikta mot streckkoden…';
    try{
      let camArg=cam;
      if(cam==='enumerate'){
